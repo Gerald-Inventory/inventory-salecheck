@@ -115,12 +115,40 @@
     }
 
     function loadCSV() {
-        Papa.parse('data.csv', {
-            download: true, header: true, skipEmptyLines: true,
+        // Appending Date.now() bypasses browser caching completely
+        Papa.parse('data.csv?v=' + Date.now(), {
+            download: true, 
+            header: true, 
+            skipEmptyLines: 'greedy',
             complete: function(r) {
-                csvData = r.data;
+                // Map and clear unexpected anomalies out of headers
+                csvData = r.data.map(row => {
+                    let cleanedRow = {};
+                    for (let [key, val] of Object.entries(row)) {
+                        let cleanKey = key.trim().replace(/^\uFEFF/, ''); 
+                        let lowerKey = cleanKey.toLowerCase();
+                        
+                        // Enforce canonical internal keys used across the app mechanics
+                        if (lowerKey === 'store') cleanKey = 'Store';
+                        if (lowerKey === 'item_code' || lowerKey === 'item code') cleanKey = 'Item_Code';
+                        if (lowerKey === 'item_scan_code' || lowerKey === 'scan code') cleanKey = 'Item_scan_code';
+                        if (lowerKey === 'ty_ytd_sale_value') cleanKey = 'TY_YTD_Sale_Value';
+                        if (lowerKey === 'ty_mtd_sale_value') cleanKey = 'TY_MTD_Sale_Value';
+                        
+                        cleanedRow[cleanKey] = val ? val.trim() : '';
+                    }
+                    return cleanedRow;
+                });
+
+                if (csvData.length > 0) {
+                    console.log("Database initialized with keys:", Object.keys(csvData[0]));
+                }
                 document.getElementById('fileStatus').innerText = "✅ Database Active";
                 populateStores();
+            },
+            error: function(err) {
+                document.getElementById('fileStatus').innerText = "❌ Error loading CSV";
+                console.error(err);
             }
         });
     }
@@ -192,7 +220,6 @@
             });
             res.innerHTML = html;
             document.getElementById('rangeBtn').style.display = "block";
-            // Clear specific subclass filter on new item search to avoid confusion
             selectedSubclassFilter = "";
             if(document.getElementById('rangeResult').innerHTML !== "") showRangeDetails(currentViewType);
         } else {
@@ -216,7 +243,6 @@
         const rangeVal = firstMatch[rangeCol];
         const depVal = firstMatch[depCol];
 
-        // LOGIC: Filter only subclasses that belong to THIS SPECIFIC RANGE
         const rangeRowsGlobal = csvData.filter(r => r[rangeCol] === rangeVal);
         const subclassesInRange = [...new Set(rangeRowsGlobal.map(r => r[subCol]))].sort();
 
@@ -240,7 +266,6 @@
             <button class="toggle-btn ${currentViewType === 'YTD' ? 'active' : ''}" onclick="showRangeDetails('YTD')">RANGE YTD</button>
         </div>`;
 
-        // Add Smart Subclass Filter dropdown if in SUB view
         if (currentViewType === 'SUB') {
             output += `<label class="sub-filter-label">Available Subclasses in Range:</label>
             <select id="subclassFilter" onchange="updateSubFilter(this.value)">
@@ -259,7 +284,6 @@
                 <thead><tr><th>Store</th><th>Range Sales</th><th>Range SPD</th><th>Total ${isSub ? 'Subclass' : 'Dept'}</th><th>Contr %</th></tr></thead><tbody>`;
             
             allStores.forEach(s => {
-                // Determine base comparison group
                 const baseRows = csvData.filter(r => {
                     const isStore = r.Store === s;
                     const isDeptMatch = r[depCol] === depVal;
@@ -267,11 +291,9 @@
                     return isStore && isDeptMatch && isSubMatch;
                 });
 
-                // Range sales within that store/group
                 let rS = 0; 
                 baseRows.filter(r => r[rangeCol] === rangeVal).forEach(r => rS += cleanNum(r[targetCol]));
                 
-                // Total group sales for contribution
                 let totalS = 0; 
                 baseRows.forEach(r => totalS += cleanNum(r[targetCol]));
 
@@ -286,7 +308,6 @@
             });
             output += `</tbody></table></div>`;
         } else {
-            // Standard Range Views (MTD/YTD Table)
             const rangeRows = csvData.filter(row => row[rangeCol] === rangeVal);
             let rangeTotal = 0; rangeRows.forEach(r => rangeTotal += cleanNum(r[targetCol]));
 
