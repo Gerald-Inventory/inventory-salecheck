@@ -63,6 +63,7 @@
         input, select { width: 100%; padding: 12px; margin: 5px 0 15px 0; border: 1px solid #ddd; border-radius: 8px; box-sizing: border-box; font-size: 16px; }
         label { font-size: 11px; font-weight: bold; color: #666; text-transform: uppercase; }
         .sub-filter-label { margin-top: 10px; display: block; font-size: 10px; color: #17a2b8; }
+        .store-alert { background: #fff3cd; color: #856404; padding: 10px; border-radius: 8px; font-size: 12px; margin-bottom: 10px; border: 1px solid #ffeeba; text-align: center; font-weight: bold; }
     </style>
 </head>
 <body>
@@ -115,21 +116,21 @@
     }
 
     function loadCSV() {
-        // Appending Date.now() bypasses browser caching completely
         Papa.parse('data.csv?v=' + Date.now(), {
             download: true, 
             header: true, 
             skipEmptyLines: 'greedy',
             complete: function(r) {
-                // Map and clear unexpected anomalies out of headers
                 csvData = r.data.map(row => {
                     let cleanedRow = {};
                     for (let [key, val] of Object.entries(row)) {
                         let cleanKey = key.trim().replace(/^\uFEFF/, ''); 
                         let lowerKey = cleanKey.toLowerCase();
                         
-                        // Enforce canonical internal keys used across the app mechanics
-                        if (lowerKey === 'store') cleanKey = 'Store';
+                        // Flexible matching for Store variations (e.g., "Store ID", "store_no", "Location")
+                        if (lowerKey === 'store' || lowerKey.includes('store') || lowerKey === 'location' || lowerKey === 'branch') {
+                            cleanKey = 'Store';
+                        }
                         if (lowerKey === 'item_code' || lowerKey === 'item code') cleanKey = 'Item_Code';
                         if (lowerKey === 'item_scan_code' || lowerKey === 'scan code') cleanKey = 'Item_scan_code';
                         if (lowerKey === 'ty_ytd_sale_value') cleanKey = 'TY_YTD_Sale_Value';
@@ -209,19 +210,34 @@
         const res = document.getElementById('result');
         if (!code) { res.innerHTML = ""; document.getElementById('rangeBtn').style.display="none"; return; }
 
-        currentFoundItems = csvData.filter(row => (row.Item_Code == code || row.Item_scan_code == code) && (store === "" || row.Store === store));
+        // FIX 1: Scan globally first to see if the item exists ANYWHERE in company records
+        const globalMatches = csvData.filter(row => row.Item_Code == code || row.Item_scan_code == code);
 
-        if (currentFoundItems.length > 0) {
+        if (globalMatches.length > 0) {
+            // Filter down to the selected store for the direct card display
+            let storeMatches = globalMatches.filter(row => store === "" || row.Store === store);
             let html = "";
-            currentFoundItems.forEach(item => {
+            
+            // If item exists globally but has no history in the selected store, notify user instead of failing
+            if (storeMatches.length === 0 && store !== "") {
+                html += `<div class="store-alert">⚠️ Item exists in other store records, but has no direct tracking history in ${store}. Range metrics remain viewable below.</div>`;
+                // Keep global references alive so Range Analytics maps perfectly
+                currentFoundItems = globalMatches;
+            } else {
+                currentFoundItems = storeMatches;
+            }
+
+            const itemsToRender = store === "" ? globalMatches : (storeMatches.length > 0 ? storeMatches : globalMatches);
+            itemsToRender.forEach(item => {
                 html += '<div class="item-card">';
                 for (let [k, v] of Object.entries(item)) html += `<div class="result-row"><div class="label">${k}</div><div class="value">${v || '-'}</div></div>`;
                 html += '</div>';
             });
+            
             res.innerHTML = html;
             document.getElementById('rangeBtn').style.display = "block";
             selectedSubclassFilter = "";
-            if(document.getElementById('rangeResult').innerHTML !== "") showRangeDetails(currentViewType);
+            if (document.getElementById('rangeResult').innerHTML !== "") showRangeDetails(currentViewType);
         } else {
             res.innerHTML = "<p style='color:red; text-align:center;'>Product Not Found</p>";
             document.getElementById('rangeBtn').style.display = "none";
@@ -244,7 +260,7 @@
         const depVal = firstMatch[depCol];
 
         const rangeRowsGlobal = csvData.filter(r => r[rangeCol] === rangeVal);
-        const subclassesInRange = [...new Set(rangeRowsGlobal.map(r => r[subCol]))].sort();
+        const subclassesInRange = [...new Set(rangeRowsGlobal.map(r => r[subCol]).filter(Boolean))].sort();
 
         const activeDays = (currentViewType === 'YTD' || currentViewType === 'DEP' || currentViewType === 'SUB') ? daysYTD : daysMTD;
         const targetCol = (currentViewType === 'YTD' || currentViewType === 'DEP' || currentViewType === 'SUB') ? 'TY_YTD_Sale_Value' : 'TY_MTD_Sale_Value';
@@ -278,7 +294,7 @@
 
         if (currentViewType === 'DEP' || currentViewType === 'SUB') {
             const isSub = currentViewType === 'SUB';
-            const allStores = [...new Set(csvData.map(r => r.Store))].sort();
+            const allStores = [...new Set(csvData.map(r => r.Store).filter(Boolean))].sort();
 
             output += `<div class="range-container"><table class="range-table">
                 <thead><tr><th>Store</th><th>Range Sales</th><th>Range SPD</th><th>Total ${isSub ? 'Subclass' : 'Dept'}</th><th>Contr %</th></tr></thead><tbody>`;
@@ -309,10 +325,15 @@
             output += `</tbody></table></div>`;
         } else {
             const rangeRows = csvData.filter(row => row[rangeCol] === rangeVal);
-            let rangeTotal = 0; rangeRows.forEach(r => rangeTotal += cleanNum(r[targetCol]));
+            
+            // FIX 2: Filter the summary metrics down by the selected store context if active
+            const storeRangeRows = rangeRows.filter(row => selectedStore === "" || row.Store === selectedStore);
+            let rangeTotal = 0; storeRangeRows.forEach(r => rangeTotal += cleanNum(r[targetCol]));
 
             const deptRows = csvData.filter(row => row[depCol] === depVal);
-            let deptTotal = 0; deptRows.forEach(r => deptTotal += cleanNum(r[targetCol]));
+            const storeDeptRows = deptRows.filter(row => selectedStore === "" || row.Store === selectedStore);
+            let deptTotal = 0; storeDeptRows.forEach(r => deptTotal += cleanNum(r[targetCol]));
+            
             const contributionPct = deptTotal > 0 ? ((rangeTotal / deptTotal) * 100).toFixed(1) : 0;
 
             const displayRows = rangeRows.filter(row => selectedStore === "" || row.Store === selectedStore);
@@ -323,35 +344,39 @@
 
             output += `<div class="summary-section"><div class="summary-title">Performance Summary (${currentViewType})</div><div class="summary-box">
                 <div class="summary-item"><div class="summary-label">Total Range Sales</div><div class="summary-value">${rangeTotal.toLocaleString()}</div></div>
-                <div class="summary-item"><div class="summary-label">Global Range SPD</div><div class="summary-value">${Math.round(rangeTotal/activeDays).toLocaleString()}</div></div>
+                <div class="summary-item"><div class="summary-label">Range SPD</div><div class="summary-value">${Math.round(rangeTotal/activeDays).toLocaleString()}</div></div>
                 <div class="summary-item"><div class="summary-label">Dept Contribution</div><div class="summary-value">${contributionPct}%</div></div>
             </div></div>`;
 
-            const allHeaders = Object.keys(rangeRows[0]);
-            output += `<div class="range-container"><table class="range-table"><thead><tr><th>SPD</th>`;
-            allHeaders.forEach(h => output += `<th>${h.replace(/_/g, ' ')}</th>`);
-            output += `</tr></thead><tbody>`;
-            
-            displayRows.forEach(row => {
-                const isCurrentItem = (row.Item_Code == document.getElementById('itemCodeInput').value.trim());
-                const itemSPD = Math.round(cleanNum(row[targetCol]) / activeDays);
+            if (displayRows.length === 0) {
+                output += `<p style="text-align:center; padding: 20px; color: gray;">No range data rows found for store context: ${selectedStore}</p>`;
+            } else {
+                const allHeaders = Object.keys(rangeRows[0]);
+                output += `<div class="range-container"><table class="range-table"><thead><tr><th>SPD</th>`;
+                allHeaders.forEach(h => output += `<th>${h.replace(/_/g, ' ')}</th>`);
+                output += `</tr></thead><tbody>`;
                 
-                output += `<tr class="${isCurrentItem ? 'highlight-row' : ''}">`;
-                output += `<td class="spd-col">${itemSPD.toLocaleString()}</td>`;
-                
-                allHeaders.forEach(h => {
-                    let cellContent = row[h] || '-';
-                    if (h === itemCodeCol) {
-                        let badge = "";
-                        if (row.Item_Code === topId) badge = `<span class="badge badge-top">TOP</span>`;
-                        else if (row.Item_Code === lowId) badge = `<span class="badge badge-low">LOW</span>`;
-                        cellContent = `<div>${row[h]}</div>${badge}`;
-                    }
-                    output += `<td>${cellContent}</td>`;
+                displayRows.forEach(row => {
+                    const isCurrentItem = (row.Item_Code == document.getElementById('itemCodeInput').value.trim());
+                    const itemSPD = Math.round(cleanNum(row[targetCol]) / activeDays);
+                    
+                    output += `<tr class="${isCurrentItem ? 'highlight-row' : ''}">`;
+                    output += `<td class="spd-col">${itemSPD.toLocaleString()}</td>`;
+                    
+                    allHeaders.forEach(h => {
+                        let cellContent = row[h] || '-';
+                        if (h === itemCodeCol) {
+                            let badge = "";
+                            if (row.Item_Code === topId) badge = `<span class="badge badge-top">TOP</span>`;
+                            else if (row.Item_Code === lowId) badge = `<span class="badge badge-low">LOW</span>`;
+                            cellContent = `<div>${row[h]}</div>${badge}`;
+                        }
+                        output += `<td>${cellContent}</td>`;
+                    });
+                    output += `</tr>`;
                 });
-                output += `</tr>`;
-            });
-            output += `</tbody></table></div>`;
+                output += `</tbody></table></div>`;
+            }
         }
         document.getElementById('rangeResult').innerHTML = output;
     }
